@@ -76,7 +76,7 @@ func (l clientLimit) applies(method, transport string) bool {
 	case limitStartup:
 		return isStartup(method)
 	case limitRequest:
-		return transport == proxy.TransportHTTP
+		return transport == proxy.TransportHTTP && !isStartup(method)
 	}
 	return false
 }
