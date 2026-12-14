@@ -254,7 +254,7 @@ func RunStdio(ctx context.Context, cfg StdioConfig) (exitCode int, err error) {
 	}
 	// A server that exits 0 after being stopped is reported as the context's
 	// error, and it did exit 0.
-	if waitErr != nil && !errors.Is(waitErr, ctx.Err()) {
+	if waitErr != nil {
 		return 1, waitErr
 	}
 	return 0, nil
