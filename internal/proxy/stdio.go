@@ -239,7 +239,7 @@ func RunStdio(ctx context.Context, cfg StdioConfig) (exitCode int, err error) {
 		// its pipes open after the launcher is gone. cmd.Wait closes our ends.
 		select {
 		case <-pumped:
-		case <-time.After(stopGrace):
+		case <-time.After(time.Minute):
 		}
 	}
 	waitErr := cmd.Wait()
