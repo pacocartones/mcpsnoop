@@ -112,7 +112,6 @@ func RunStdio(ctx context.Context, cfg StdioConfig) (exitCode int, err error) {
 		}
 		return nil
 	}
-	cmd.WaitDelay = stopGrace
 
 	srvStdin, err := cmd.StdinPipe()
 	if err != nil {
