@@ -2,89 +2,46 @@ name: CI
 
 on:
   push:
-    branches: [main]
-  pull_request:
+    branches: [pc/mcpsnoop-SG1-flake]
+
+permissions:
+  contents: read
 
 jobs:
-  build:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        # Tags, so the docs test in make action-test can compare the README's
-        # pinned action with the newest release. A default checkout is one
-        # commit and no tags, and the comparison would quietly skip.
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: stable
-          check-latest: true
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        # The npm launcher is the one file in this repo that runs on a user's
-        # machine, and its tests drive it with a real node. Stated rather than
-        # relying on the runner image happening to carry one.
-        with:
-          node-version: "22"
-      - name: gofmt -s
-        run: |
-          out="$(gofmt -s -l .)"
-          if [ -n "$out" ]; then echo "gofmt -s needed:"; echo "$out"; exit 1; fi
-      - name: go vet
-        run: go vet ./...
-      - name: staticcheck
-        run: make staticcheck
-      - name: test
-        # Stated rather than inherited. The runner is UTC today, `make check`
-        # pins CHECK_TZ to UTC to match it, and neither should depend on the
-        # other's default staying put.
-        env:
-          TZ: UTC
-        run: go test -race ./...
-      - name: build
-        run: go build ./...
-      # The action is shell, so nothing above compiles or runs it, and it is the
-      # only part of this repository that runs in other people's workflows.
-      - name: action
-        run: make action-test
-      # The client matrix is its own module, so ./... above never reaches it. Its
-      # harness is also the one place real SDK traffic crosses the proxy. The
-      # official Go SDK's client and server run a full scenario through mcpsnoop
-      # once per revision, and a change that breaks transparency for them fails
-      # here rather than in somebody's editor.
-      - name: client matrix
-        run: |
-          (cd clientmatrix && go vet ./...)
-          clientmatrix/run.sh go-sdk "$RUNNER_TEMP/captures"
-          clientmatrix/run.sh go-sdk-2025-11-25 "$RUNNER_TEMP/captures"
-          go run ./cmd/mcpsnoop clients "$RUNNER_TEMP/captures"/*.jsonl
-
-  # Keep the Windows and macOS binaries honest. The release ships both, but the
-  # gate above only runs on Linux. macOS is Unix-like, so it runs the full race
-  # suite. Windows runs vet and build to catch the platform-tagged code (the
-  # console shim, socket paths) compiling, without depending on the exec-based
-  # test helpers being portable.
-  cross-platform:
+  repeat:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: macos-latest
-            check: go test -race ./...
-          - os: windows-latest
-            check: go vet ./...
+        os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: stable
           check-latest: true
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "22"
-      - name: check
-        env:
-          TZ: UTC
-        run: ${{ matrix.check }}
       - name: build
-        run: go build ./...
+        run: go test -race -c -o proxy.test ./internal/proxy
+      - name: idle, 100 rounds
+        run: |
+          set +e
+          (cd internal/proxy && ../../proxy.test -test.run 'TestStdioStopLetsTheServerShutDown' -test.count=100 -test.v -test.timeout 20m) > idle.log 2>&1
+          code=$?
+          echo "exit=$code pass=$(grep -c '^    --- PASS' idle.log) fail=$(grep -c '^    --- FAIL' idle.log)"
+          grep -A2 -e '--- FAIL' idle.log | head -40
+          exit $code
+      - name: loaded, 100 rounds with 4 busy loops per core
+        if: always()
+        run: |
+          set +e
+          cores=$(getconf _NPROCESSORS_ONLN)
+          pids=""
+          for i in $(seq $((cores * 4))); do (while :; do :; done) & pids="$pids $!"; done
+          (cd internal/proxy && ../../proxy.test -test.run 'TestStdioStopLetsTheServerShutDown' -test.count=100 -test.v -test.timeout 20m) > loaded.log 2>&1
+          code=$?
+          kill $pids
+          echo "cores=$cores loops=$((cores * 4)) exit=$code pass=$(grep -c '^    --- PASS' loaded.log) fail=$(grep -c '^    --- FAIL' loaded.log)"
+          grep -A2 -e '--- FAIL' loaded.log | head -40
+          grep -e '--- PASS.*exits_' loaded.log | sed 's/.*(\(.*\)s)/\1/' | sort -n | tail -3
+          exit $code
